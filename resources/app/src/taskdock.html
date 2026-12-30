@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Xing 任务栏播放条</title>
+<style>
+  /* 透明贴片：盖在 Win11 任务栏上，本身不画整块背景，让任务栏透上来，看着就像长在任务栏里 */
+  :root{ --fg:#1a1a1a; --sub:#555; --hov:rgba(255,255,255,.18); }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:100%;height:100%;background:transparent;overflow:hidden;
+    font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+    -webkit-user-select:none;user-select:none}
+  .dock{position:relative;width:100%;height:100%;display:flex;align-items:center;gap:8px;padding:0 8px;
+    color:var(--fg);font-size:12px}
+  /* 细描边仅在 hover 时浮现，平时完全贴着任务栏 */
+  .dock:hover{background:rgba(127,127,127,.10);border-radius:6px}
+  /* 品牌图标：深红棕圆角块 + 橙红圆点 + Xing 字样（纯 CSS，无需图片） */
+  .brand{flex:none;height:30px;display:flex;align-items:center;gap:5px;padding:0 9px 0 8px;
+    border-radius:8px;background:#5a2e2b;color:#fff;font-size:13px;font-weight:700;letter-spacing:.3px;
+    box-shadow:0 1px 3px rgba(0,0,0,.25)}
+  .brand .dot{width:9px;height:9px;border-radius:50%;background:#ff6b57;flex:none}
+  .info{flex:1;min-width:0;line-height:1.15;pointer-events:none}
+  .track-info.hidden{display:none}
+  .nm{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ar{font-size:11px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+  .ar:empty{display:none}
+  .lyric{font-size:16px;font-weight:700;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+  .lyric.hidden{display:none}
+  .ctrl{display:flex;align-items:center;gap:1px;flex:none}
+  .ctrl button{width:30px;height:30px;border:none;background:transparent;color:var(--fg);cursor:pointer;
+    border-radius:6px;display:flex;align-items:center;justify-content:center;transition:.12s}
+  .ctrl button:hover{background:var(--hov)}
+  .ctrl button.play svg{width:17px;height:17px}
+  .ctrl svg{width:15px;height:15px;fill:currentColor}
+  /* 浅色任务栏用深字，深色任务栏用浅字（主进程按系统主题加 class） */
+  body.dark{ --fg:#f2f2f2; --sub:#b5b5b5; --hov:rgba(255,255,255,.16); }
+  body.dark .dock:hover{background:rgba(255,255,255,.10)}
+</style>
+</head>
+<body>
+<div class="dock">
+  <div class="brand"><span class="dot"></span>Xing</div>
+  <div class="info">
+    <div class="track-info" id="trackInfo">
+      <div class="nm" id="nm">Xing 离线音乐</div>
+      <div class="ar" id="ar"></div>
+    </div>
+    <div class="lyric hidden" id="lyric"></div>
+  </div>
+  <div class="ctrl">
+    <button id="prev" title="上一首"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14l-11-7z"/></svg></button>
+    <button class="play" id="play" title="播放/暂停"><svg id="playIcon" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
+    <button id="next" title="下一首"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+  </div>
+</div>
+<script>
+  const el = id => document.getElementById(id);
+  const api = () => window.waveAPI;
+  function applyState(s){
+    if(!s) return;
+    const lc = el('lyric'), ti = el('trackInfo');
+    // 播放中且有歌词 → 显示当前句；否则（前奏/间奏/暂停/纯音乐）显示歌名歌手
+    if (s.lyric && s.playing){
+      lc.textContent = s.lyric; lc.classList.remove('hidden');
+      ti.classList.add('hidden');
+    } else {
+      lc.classList.add('hidden');
+      el('nm').textContent = s.name || 'Xing 离线音乐';
+      el('ar').textContent = s.artist || '';
+      ti.classList.remove('hidden');
+    }
+    // 歌词字号跟随主窗口设置（按比例放大适配任务栏）
+    lc.style.fontSize = ((typeof s.lyricSize==='number') ? Math.max(14,Math.round(s.lyricSize*0.68)) : 16)+'px';
+    lc.style.fontWeight = (typeof s.lyricWeight==='number') ? s.lyricWeight : 700;
+    lc.style.fontFamily = (typeof s.lyricFont==='string' && s.lyricFont) ? s.lyricFont : '';
+    if(typeof s.lyricColor==='string' && s.lyricColor) lc.style.color = s.lyricColor;
+    else lc.style.color = '';
+    el('playIcon').innerHTML = s.playing
+      ? '<path d="M6 5h4v14H6zM14 5h4v14h-4z"/>'
+      : '<path d="M8 5v14l11-7z"/>';
+  }
+  function applyTheme(dark){ document.body.classList.toggle('dark', !!dark); }
+  if(api() && api().onMiniState) api().onMiniState(applyState);
+  if(api() && api().onDockTheme) api().onDockTheme(applyTheme);
+  el('prev').onclick = () => api() && api().miniCommand('prev');
+  el('play').onclick = () => api() && api().miniCommand('play');
+  el('next').onclick = () => api() && api().miniCommand('next');
+</script>
+</body>
+</html>

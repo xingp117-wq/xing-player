@@ -1,0 +1,32 @@
+{
+  "name": "xing-player",
+  "version": "3.0.0",
+  "description": "Xing 离线音乐播放器",
+  "main": "main.js",
+  "author": "Xing",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable"
+  },
+  "build": {
+    "appId": "com.xing.player",
+    "productName": "Xing 离线音乐播放器",
+    "portable": {
+      "artifactName": "Xing离线播放器-${version}.exe"
+    },
+    "win": {
+      "icon": "icon.ico",
+      "target": "portable"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "icon.ico",
+      "src/**/*"
+    ]
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.4.0"
+  }
+}

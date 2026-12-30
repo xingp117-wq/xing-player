@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Xing 迷你播放条</title>
+<style>
+  :root{ --ma:#7c6cff; --mb:#ff6ba8; }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:100%;height:100%;background:transparent;overflow:hidden;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
+    -webkit-user-select:none;user-select:none}
+  /* 自定义拖动：整条按住即可拖，按钮除外；不使用 app-region 避免吞点击 */
+  .bar{position:relative;width:100%;height:100%;display:flex;align-items:center;gap:10px;padding:0 12px;
+    background:linear-gradient(135deg,rgba(30,33,60,.96),rgba(21,24,46,.96));
+    border:1px solid var(--ma);border-radius:14px;
+    box-shadow:0 10px 32px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.04) inset;
+    color:#eef0ff;transition:background .3s,border-color .3s;cursor:move}
+  .info{flex:1;min-width:0;pointer-events:none}
+  .track-info.hidden{display:none}
+  .nm{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ar{font-size:11px;color:#9aa0c8;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ar:empty{display:none}
+  .lyric{font-size:18px;font-weight:700;line-height:1.25;color:var(--mb);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    max-width:100%;text-shadow:0 1px 3px rgba(0,0,0,.9),0 0 10px var(--mb)}
+  .lyric.hidden{display:none}
+  .ctrl{display:flex;align-items:center;gap:2px}
+  .ctrl button{width:30px;height:30px;border:none;background:transparent;color:#b9bee0;cursor:pointer;
+    border-radius:8px;display:flex;align-items:center;justify-content:center;transition:.15s}
+  .ctrl button:hover{background:var(--ma);color:#fff}
+  .ctrl button.play{color:#fff}
+  .ctrl button.play svg{width:18px;height:18px}
+  .ctrl svg{width:15px;height:15px}
+  .ctrl .close{color:#7b81a8;font-size:16px;line-height:1}
+  .ctrl .close:hover{background:var(--mb);color:#fff}
+  /* 千千静听温润琥珀：柔和暖米面板，与主界面呼应 */
+  body.tt .bar{background:linear-gradient(150deg,#fdf6ea 0%,#f6e6cf 100%);
+    border:1px solid rgba(150,100,50,.18);border-radius:9px;color:#4a3018;
+    box-shadow:0 6px 20px rgba(60,40,20,.12)}
+  body.tt .bar::after{content:none}
+  body.tt .nm{color:#4a3018;font-weight:700;text-shadow:none}
+  body.tt .ar{color:#8a6a4a}
+  body.tt .lyric{color:#a85a1e;font-weight:700;text-shadow:none}
+  body.tt .ctrl button{color:#8a6038}
+  body.tt .ctrl button:hover{background:rgba(190,125,60,.14);color:#4a3018}
+  body.tt .ctrl button.play{color:#a85a1e}
+  body.tt .ctrl .close{color:#8a6038}
+  body.tt .ctrl .close:hover{background:rgba(190,125,60,.14);color:#4a3018}
+</style>
+</head>
+<body>
+<div class="bar">
+  <div class="info">
+    <div class="track-info" id="trackInfo">
+      <div class="nm" id="nm">Xing 离线音乐</div>
+      <div class="ar" id="ar"></div>
+    </div>
+    <div class="lyric hidden" id="lyric"></div>
+  </div>
+  <div class="ctrl">
+    <button id="prev" title="上一首"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14l-11-7z"/></svg></button>
+    <button class="play" id="play" title="播放/暂停"><svg id="playIcon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></button>
+    <button id="next" title="下一首"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+    <button id="close" class="close" title="收起播放条">×</button>
+  </div>
+</div>
+<script>
+  const el = id => document.getElementById(id);
+  const api = () => window.waveAPI;
+  function applyState(s){
+    if(!s) return;
+    const lc = el('lyric');
+    const ti = el('trackInfo');
+    // 有歌词且正在播放 → 显示歌词；否则（前奏/间奏/暂停/纯音乐）先显示歌名歌手
+    if (s.lyric && s.playing) {
+      lc.textContent = '♪ ' + s.lyric; lc.classList.remove('hidden');
+      ti.classList.add('hidden');
+    } else {
+      lc.classList.add('hidden');
+      el('nm').textContent = s.name || 'Xing 离线音乐';
+      el('ar').textContent = s.artist || '';
+      ti.classList.remove('hidden');
+    }
+    // 主题跟随：主窗口把解析后的主题色推送过来
+    if(s.themeA) document.documentElement.style.setProperty('--ma', s.themeA);
+    if(s.themeB) document.documentElement.style.setProperty('--mb', s.themeB);
+    document.body.classList.toggle('tt', !!s.themeTt);
+    // 歌词字体跟随主窗口设置（字号按比例缩小适配迷你条）
+    const miniSize = (typeof s.lyricSize==='number') ? Math.round(s.lyricSize*0.66) : 18;
+    lc.style.fontSize = miniSize+'px';
+    lc.style.fontWeight = (typeof s.lyricWeight==='number') ? s.lyricWeight : 700;
+    if(typeof s.lyricFont==='string' && s.lyricFont) lc.style.fontFamily = s.lyricFont;
+    else lc.style.fontFamily = '';
+    if(typeof s.lyricColor==='string' && s.lyricColor) lc.style.color = s.lyricColor;
+    else lc.style.color = '';
+    el('playIcon').innerHTML = s.playing
+      ? '<path d="M6 5h4v14H6zM14 5h4v14h-4z"/>'
+      : '<path d="M8 5v14l11-7z"/>';
+  }
+  if(api() && api().onMiniState) api().onMiniState(applyState);
+  el('prev').onclick = () => api() && api().miniCommand('prev');
+  el('play').onclick = () => api() && api().miniCommand('play');
+  el('next').onclick = () => api() && api().miniCommand('next');
+  el('close').onclick = () => api() && api().miniCommand('hide');
+  // 自定义拖动：整条按住可拖，按钮上不触发（主进程按位移移动窗口，绕开 app-region 吞点击问题）
+  (function(){
+    let dragging=false;
+    const bar=document.querySelector('.bar');
+    bar.addEventListener('mousedown', e=>{
+      if(e.button!==0) return;
+      if(e.target.closest('.ctrl')) return; // 按钮区不拖动
+      if(!api() || !api().miniDragStart) return;
+      dragging=true;
+      api().miniDragStart(e.screenX, e.screenY);
+      e.preventDefault();
+    });
+    window.addEventListener('mousemove', e=>{
+      if(dragging && api() && api().miniDragMove) api().miniDragMove(e.screenX, e.screenY);
+    });
+    window.addEventListener('mouseup', ()=>{
+      if(dragging){ dragging=false; if(api()&&api().miniDragEnd) api().miniDragEnd(); }
+    });
+    // 双击条身回到主窗口
+    bar.ondblclick = e=>{ if(!e.target.closest('.ctrl')) api() && api().miniCommand('open-main'); };
+  })();
+</script>
+</body>
+</html>
