@@ -31,6 +31,11 @@ contextBridge.exposeInMainWorld('waveAPI', {
   lrcGetAll: () => ipcRenderer.invoke('lrc-get-all'),
   karaokeGet: (key) => ipcRenderer.invoke('karaoke-get', key),
   karaokeSet: (key, data) => ipcRenderer.invoke('karaoke-set', key, data),
+  // 补全标签（联网）+ 智能歌单（本地音频特征分析）
+  fillTags: (key) => ipcRenderer.invoke('fill-tags', key),
+  getAudioFeatures: () => ipcRenderer.invoke('get-audio-features'),
+  analyzeAudio: () => ipcRenderer.invoke('analyze-audio'),
+  onFeaturesReady: (callback) => ipcRenderer.on('features-ready', (event, info) => callback(info)),
   lrcReadEnc: (key, enc) => ipcRenderer.invoke('lrc-read-enc', key, enc),
   getLyricShifts: () => ipcRenderer.invoke('get-lyric-shifts'),
   setLyricShift: (key, sec) => ipcRenderer.invoke('set-lyric-shift', key, sec),
