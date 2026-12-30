@@ -2,6 +2,8 @@
 
 V3.0 公开版 · 纯本地运行，不联网、不上传任何歌曲或小说文件。
 
+**下载**：https://github.com/xingp117-wq/xing-player/releases/latest （Windows x64 免安装 zip）
+
 ## 一、它是什么
 
 一个把「听歌」和「看小说」放在一起的 Windows 桌面播放器：
