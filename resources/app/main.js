@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const { TextDecoder } = require('util');
 const { fileURLToPath, pathToFileURL } = require('url');
-const { execFile } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
 const crypto = require('crypto');
 const zlib = require('zlib');
 
@@ -316,6 +316,123 @@ function keyAllowed(k){
   }
   return !/[:*?"<>|\\]/.test(k);
 }
+// ============ 可选增强：本地 Python 桥接（补全标签 / 智能歌单） ============
+// 「补全标签 + 封面图」要联网查元数据、把标签与封面写回音频文件；「智能歌单」要做音频特征分析（BPM/能量/情绪）。
+// 这两件事纯 JS 不稳，交给随程序附带的 Python 脚本（tools/ 目录）；运行时按「环境变量 → 配置 → 程序目录 → 常见位置 → PATH」探测，
+// 缺依赖时功能只提示一句原因，不影响播放、歌词、小说这些核心功能。
+const TOOLS_DIR = path.join(__dirname, 'tools');
+const TAG_SKILL_SCRIPTS = path.join(TOOLS_DIR, 'tagskill');
+function pythonCandidates(){
+  const out = [];
+  if (process.env.XING_PYTHON) out.push([process.env.XING_PYTHON, []]);
+  if (process.env.SONG_LYRICS_ASR_HOME) {
+    out.push([path.join(process.env.SONG_LYRICS_ASR_HOME, 'venv', 'Scripts', 'python.exe'), []]);
+    out.push([process.env.SONG_LYRICS_ASR_HOME, []]);
+  }
+  try {
+    const p = cfgFile('python-path.txt');
+    if (fs.existsSync(p)) {
+      const d = fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '').trim();
+      if (d) out.push([d, []]);
+    }
+  } catch (e) {}
+  out.push([path.join(APP_ROOT, 'runtime', 'python.exe'), []]);
+  out.push([path.join(APP_ROOT, 'ASR', 'venv', 'Scripts', 'python.exe'), []]);
+  out.push(['D:/Wave-Offline-ASR/venv/Scripts/python.exe', []]);
+  out.push(['E:/WorkBuddy/asr/venv/Scripts/python.exe', []]);
+  out.push(['python', []]);
+  out.push(['py', ['-3']]);
+  return out;
+}
+// 探测结果按「需要的模块组合」缓存：避免每次点击都重试一串不存在的解释器
+const pyProbeCache = new Map();
+function pickPython(mods){
+  const key = (mods || []).join(',');
+  if (pyProbeCache.has(key)) return pyProbeCache.get(key);
+  let found = null;
+  for (const [exe, prefix] of pythonCandidates()) {
+    try {
+      if (/[\\/]/.test(exe) && !fs.existsSync(exe)) continue;
+      execFileSync(exe, prefix.concat(['-c', 'import ' + mods.join(',')]), { stdio: 'ignore', windowsHide: true, timeout: 8000 });
+      found = [exe, prefix];
+      break;
+    } catch (e) {}
+  }
+  pyProbeCache.set(key, found);
+  return found;
+}
+function runPythonScript(script, args, mods, timeoutMs){
+  return new Promise((resolve, reject) => {
+    const py = pickPython(mods);
+    if (!py) { reject(new Error('未找到可用的 Python 运行时（需要 ' + (mods || []).join(' / ') + '）')); return; }
+    execFile(py[0], py[1].concat([script], args), {
+      cwd: path.dirname(script),
+      // 双击启动时没有 PYTHONIOENCODING，Windows Python 默认按 GBK 输出，这里固定 UTF-8 与下面的解码一致
+      env: Object.assign({}, process.env, { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }),
+      encoding: 'utf8', windowsHide: true, maxBuffer: 8 * 1024 * 1024, timeout: timeoutMs || 60000
+    }, (err, stdout, stderr) => {
+      if (err) { reject(new Error(String((stderr && stderr.trim()) || (err && err.message) || '分析进程失败').slice(0, 400))); return; }
+      resolve(String(stdout || ''));
+    });
+  });
+}
+
+// ---- 音频特征（BPM / 能量 / 情绪 / 调性）与智能歌单（晨间 / 深夜 / 跑步）----
+const FEATURES_FILE = () => cfgFile('wave-audio-features.json');
+let analyzingAudio = false;
+ipcMain.handle('get-audio-features', async () => {
+  try {
+    const p = FEATURES_FILE();
+    if (!fs.existsSync(p)) return null;
+    return JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch (e) { return null; }
+});
+ipcMain.handle('analyze-audio', async () => {
+  if (analyzingAudio) return { ok:false, reason:'正在分析中，请稍候' };
+  const script = path.join(TOOLS_DIR, 'wave_audio_features.py');
+  if (!fs.existsSync(script)) return { ok:false, reason:'缺少音频分析脚本（tools/wave_audio_features.py）' };
+  if (!pickPython(['av', 'numpy'])) return { ok:false, reason:'未找到装好 numpy / av 的 Python 运行时，无法做音频特征分析' };
+  analyzingAudio = true;
+  runPythonScript(script, [LIBRARY_DIR, LIB_INDEX_FILE(), FEATURES_FILE()], ['av', 'numpy'], 1800000)
+    .then(() => { if (win && !win.isDestroyed()) win.webContents.send('features-ready', {}); })
+    .catch(e => { if (win && !win.isDestroyed()) win.webContents.send('features-ready', { error:String(e && e.message || e) }); })
+    .finally(() => { analyzingAudio = false; });
+  return { ok:true, reason:'已开始后台分析（约 2–4 分钟，完成后自动刷新智能歌单）' };
+});
+
+// ---- 单曲标签补全：联网补全专辑 / 年份 / 流派 / 曲目号 + 封面图，只填空不覆盖，写前自动快照 ----
+ipcMain.handle('fill-tags', async (event, key) => {
+  const k = String(key || '');
+  if (!keyAllowed(k)) return { ok:false, reason:'该曲目暂不支持补全标签' };
+  const abs = keyToAbs(k);
+  if (!fs.existsSync(abs)) return { ok:false, reason:'找不到音频文件' };
+  const bridge = path.join(TOOLS_DIR, 'wave_tag_fill.py');
+  if (!fs.existsSync(bridge)) return { ok:false, reason:'缺少标签补全脚本（tools/wave_tag_fill.py）' };
+  if (!fs.existsSync(path.join(TAG_SKILL_SCRIPTS, 'scan_tags.py'))) return { ok:false, reason:'缺少标签读写组件（tools/tagskill）' };
+  if (!pickPython(['mutagen'])) return { ok:false, reason:'未找到装好 mutagen 的 Python 运行时，无法补全标签' };
+  const cacheDir = path.join(app.getPath('userData'), 'tag-cache');
+  try { fs.mkdirSync(cacheDir, { recursive:true }); } catch (e) {}
+  try {
+    const stdout = await runPythonScript(bridge, [abs, TAG_SKILL_SCRIPTS, cacheDir, LIBRARY_DIR, LIB_INDEX_FILE()], ['mutagen'], 240000);
+    const info = JSON.parse(String(stdout).trim().split('\n').slice(-1)[0]);
+    if (!info || info.ok === false) return { ok:false, reason:(info && info.reason) || '标签补全失败' };
+    // 把补全到的专辑 / 封面同步回曲库索引，界面立刻显示新专辑与新封面
+    if ((info.tags && info.tags['专辑']) || (info.cover_file && fs.existsSync(info.cover_file))) {
+      const idx = loadIndex();
+      if (idx.tracks && idx.tracks[k]) {
+        if (info.tags && info.tags['专辑']) idx.tracks[k].album = info.tags['专辑'];
+        if (info.cover_file && fs.existsSync(info.cover_file))
+          idx.tracks[k].cover = 'file:///' + encodeURI(String(info.cover_file).replace(/\\/g, '/'));
+        saveIndex(idx);
+      }
+    }
+    if (win && !win.isDestroyed()) win.webContents.send('library-changed', { key: k });
+    return info;
+  } catch (e) {
+    return { ok:false, reason:'标签补全失败：' + String(e && e.message || e) };
+  }
+});
+
 // ---- 歌词文本解码：自动识别 UTF-8 / GB18030 / UTF-16，并修复常见的「双重 UTF-8 乱码」 ----
 // 典型现象：文件里是 UTF-8 编码的 æ­Œæ›²å...，其实是「歌曲名」的 UTF-8 字节被 Windows-1252
 // 误读后再用 UTF-8 存了一遍。按 Windows-1252 回编字节、再按 UTF-8 解即可无损还原。
