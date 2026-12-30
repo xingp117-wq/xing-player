@@ -1,5 +1,5 @@
 * text=auto
 
 # 界面文件是 HTML/CSS/JS 混写，不参与 GitHub 语言统计，仓库主语言显示为 JavaScript
-resources/app/src/*.html linguist-detectable=false
-resources/app/src/demo_track.lrc linguist-detectable=false
+*.html linguist-detectable=false
+*.lrc linguist-detectable=false
