@@ -847,6 +847,7 @@
       <div class="song-name" id="songName">—</div>
       <div class="song-artist" id="songArtist" hidden></div>
       <div class="song-album" id="songAlbum" hidden></div>
+      <div class="tune-tools"><button class="mini" id="tagFillBtn" title="按歌名/歌手联网补全专辑、年份、流派、曲目号与封面；只填空不覆盖，写前自动快照">✦ 补全标签</button><span class="tag-fill-msg" id="tagFillMsg"></span></div>
     </div>
     <div id="lyricsHost"></div>
     <div class="spectrum rest" id="spectrum"></div>
@@ -1175,6 +1176,7 @@
   let lyricDrag = null;    // 拖动歌词对齐：{startY, baseShift, startK}
   let searchQ = '', searchReturnId = null;
   let transientQueue = false; // 双击外部歌曲/全曲库试听：只在本次内存队列播放，不改动已保存的播放列表
+  let audioFeatures = null; // 本地音频特征（BPM / 能量 / 情绪 / 调性）+ 智能歌单
   const SKINS = [
     { id:'auto',   name:'智能取色', colors:null },
     { id:'purple', name:'经典紫',   colors:['#9a8fd8','#d897bc'], bg:'#1b1a2b' },
@@ -2461,7 +2463,63 @@
       if(dl) dl.onclick=e=>{ e.stopPropagation(); if(!confirm('删除播放列表「'+l.name+'」？歌曲文件不会被删除。')) return; cfg.lists=cfg.lists.filter(x=>x.id!==l.id); if(cfg.activeId===l.id) cfg.activeId=cfg.lists[0]?cfg.lists[0].id:''; persistCfg(); buildTracks(); load(0); renderPlRows(); render(); };
       host.appendChild(row);
     });
+    const SMART_DEFS=[
+      {id:'smart-morning',smart:'morning',name:'☀ 晨间',desc:'轻盈明亮 · 中速'},
+      {id:'smart-night',smart:'night',name:'🌙 深夜',desc:'舒缓低能量 · 慢速'},
+      {id:'smart-running',smart:'running',name:'🏃 跑步',desc:'强节奏 · 快拍'}
+    ];
+    const smartKeys=s=>((audioFeatures&&audioFeatures.smart&&audioFeatures.smart[s])||[]).filter(k=>!!poolByKey(k));
+    const hd=document.createElement('div'); hd.className='plsmart-hd';
+    hd.innerHTML='<b>✦ 智能歌单</b><span>按 BPM / 能量自动生成</span>'+
+      '<button class="pb" id="plAnalyzeBtn" title="重新分析曲库并更新智能歌单">⟳ 重新分析</button>';
+    hd.querySelector('#plAnalyzeBtn').onclick=async e=>{
+      e.stopPropagation();
+      if(!api()||!api().analyzeAudio) return;
+      const r=await api().analyzeAudio();
+      if(r&&r.ok===false) alert(r.reason||'分析启动失败');
+      else alert((r&&r.reason)||'已开始后台分析');
+    };
+    host.appendChild(hd);
+    SMART_DEFS.forEach(d=>{
+      const keys=smartKeys(d.smart);
+      const row=document.createElement('div');
+      row.className='plrow smart'+(cfg.activeId===d.id?' on':'');
+      row.innerHTML=`<div class="pn" title="${escapeHtml(d.desc)}">${d.name}</div><div class="pc">${keys.length} 首</div>`+
+        '<button class="pb" title="按最新特征重新生成">⟳</button>';
+      row.onclick=e=>{
+        if(e.target.closest('button')) return;
+        if(!keys.length){ alert('还没有分析数据，点「⟳ 重新分析」生成智能歌单'); return; }
+        let list=cfg.lists.find(l=>l.id===d.id);
+        if(!list){ list={id:d.id,name:d.name,smart:d.smart,keys:[]}; cfg.lists.push(list); }
+        list.keys=keys; list.name=d.name;
+        cfg.activeId=d.id; idx=0; if(el('tracks')) el('tracks').scrollTop=0;
+        persistCfg(); buildTracks(); load(0); renderPlRows(); el('plModal').hidden=true;
+      };
+      row.querySelector('.pb').onclick=e=>{
+        e.stopPropagation();
+        let list=cfg.lists.find(l=>l.id===d.id);
+        if(list){ list.keys=keys; persistCfg(); if(cfg.activeId===d.id){ buildTracks(); load(0); } }
+        render(); renderPlRows();
+      };
+      host.appendChild(row);
+    });
   }
+  async function refreshAudioFeatures(){
+    if(!api()||!api().getAudioFeatures) return;
+    try{ audioFeatures=await api().getAudioFeatures(); }catch(e){}
+    const cur=activeList();
+    if(cur&&cur.smart&&audioFeatures&&audioFeatures.smart){
+      const keys=(audioFeatures.smart[cur.smart]||[]).filter(k=>!!poolByKey(k));
+      if(keys.join('|')!==(cur.keys||[]).join('|')){
+        cur.keys=keys; persistCfg(); buildTracks(); load(0);
+      }
+    }
+    render(); renderPlRows();
+  }
+  if(api()&&api().onFeaturesReady) api().onFeaturesReady(async info=>{
+    await refreshAudioFeatures();
+    if(info&&info.error) alert('音频分析失败：'+info.error);
+  });
   el('plBtn').onclick=()=>{ renderPlRows(); el('plNewName').value=''; el('plModal').hidden=false; };
   el('plClose').onclick=()=>{ el('plModal').hidden=true; };
   function createList(){
@@ -2936,6 +2994,29 @@
     }catch(e){ return null; }
   }
   function lrcMsg(s){ const m=el('lrcToolMsg'); if(m) m.textContent=s||''; }
+  // 单曲标签补全：只填空不覆盖，写前自动快照
+  let tagFillTimer=null;
+  function tagFillMsg(s){
+    const m=el('tagFillMsg'); if(!m) return;
+    m.textContent=s||'';
+    if(tagFillTimer) clearTimeout(tagFillTimer);
+    if(s) tagFillTimer=setTimeout(()=>{ m.textContent=''; }, 9000);
+  }
+  el('tagFillBtn').onclick=async ()=>{
+    const key=tracks[idx]&&tracks[idx].key;
+    if(!key || !api() || !api().fillTags){ tagFillMsg('请先加入曲库'); return; }
+    const btn=el('tagFillBtn'), old=btn.textContent;
+    btn.disabled=true; btn.textContent='补全中…';
+    tagFillMsg('正在联网补全专辑/年份/流派/封面（只填空）…');
+    try{
+      const r=await api().fillTags(key);
+      if(r&&r.ok){
+        const n=r.count||0;
+        tagFillMsg(n ? ('已补全 '+n+' 项：'+(r.filled||[]).join('、')+(r.verified?'（已复核）':'')) : (r.reason||'无需补全'));
+      } else tagFillMsg((r&&r.reason)||'补全失败');
+    }catch(e){ tagFillMsg('补全失败：'+(e&&e.message||e)); }
+    finally{ btn.disabled=false; btn.textContent=old; }
+  };
   el('lrcFixMoji').onclick=()=>{
     const box=el('lrcInput');
     const fixed=repairLrcMojibake(box.value);
@@ -3971,7 +4052,7 @@
     updateModeToggle();
     buildTracks();
     if(!library.length){ library=[DEMO_TRACK]; tracks=[DEMO_TRACK]; idx=0; } // 空曲库示例，不写进用户的默认列表
-    load(0); applySkin(); render();
+    load(0); applySkin(); render(); refreshAudioFeatures();
     if(skinCfg.autoPlay && !hasOpenIntent && !bootOpenFiles.length) setTimeout(play, 120); // 启动自动放歌；若双击了 mp3 则由打开流程负责播放
     try{ setMiniBtn(await api().getTaskDockEnabled()); }catch(e){ setMiniBtn(false); }
     // 上次在小说场景：启动先进书架，选书/继续阅读更自然（音乐照常播）
